@@ -16,7 +16,7 @@ jobs:
   conftest:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install conftest
         run: bash policy/install-conftest.sh
@@ -29,7 +29,7 @@ jobs:
       - name: Check manifests
         run: conftest test infra/ -p policy/manifests
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: 1.17.2
           terraform_wrapper: false
