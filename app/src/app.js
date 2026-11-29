@@ -15,6 +15,11 @@ const express = require('express');
 
 const WARNING_MARGIN_C = 5;
 const SENSOR_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const RECOMMENDATIONS = {
+  ok: 'действий не требуется',
+  warning: 'проверить вентиляцию помещения',
+  alert: 'отключить нагреватель и уведомить жильца',
+};
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -105,6 +110,7 @@ function createApp(cfg, { log, state }) {
       threshold_c: cfg.alertThresholdC,
       level,
       alert: level === 'alert',
+      recommendation: RECOMMENDATIONS[level],
       version: cfg.version,
       pod: cfg.podName,
     });

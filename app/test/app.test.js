@@ -53,6 +53,7 @@ test('POST /api/readings/evaluate оценивает показание', async 
   assert.equal(body.level, 'alert');
   assert.equal(body.alert, true);
   assert.equal(body.threshold_c, 35);
+  assert.equal(body.recommendation, 'отключить нагреватель и уведомить жильца');
 });
 
 test('некорректные данные отклоняются с кодом 400', async () => {
