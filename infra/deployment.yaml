@@ -40,7 +40,7 @@ spec:
       containers:
         - name: telemetry
           # Тег - SHA коммита; строку изменяет только конвейер (коммит бота).
-          image: ghcr.io/anastasia05-j/telemetry:a04134868d2b0cfda1b49514ea8494983ecca7a2
+          image: ghcr.io/anastasia05-j/telemetry:7c031d4d1ba2827c6ede7d56a3bf344935320df5
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
