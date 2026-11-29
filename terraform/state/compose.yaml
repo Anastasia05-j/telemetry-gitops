@@ -1,0 +1,38 @@
+# Хранилище state: MinIO с версионированием и шифрованием объектов.
+# Переменные берутся из state/.env (файл не коммитится, образец - .env.example).
+name: gitops31-tfstate
+
+services:
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${TFSTATE_ACCESS_KEY:?задайте TFSTATE_ACCESS_KEY в .env}
+      MINIO_ROOT_PASSWORD: ${TFSTATE_SECRET_KEY:?задайте TFSTATE_SECRET_KEY в .env}
+      # Ключ шифрования SSE-S3: <имя>:<32 байта в base64>.
+      MINIO_KMS_SECRET_KEY: ${TFSTATE_KMS_KEY:?задайте TFSTATE_KMS_KEY в .env}
+    ports:
+      - "127.0.0.1:9310:9000"
+    volumes:
+      - tfstate-data:/data
+
+  # Одноразовая инициализация: bucket, версионирование, шифрование по умолчанию.
+  init:
+    image: cgr.dev/chainguard/minio-client:latest-dev
+    depends_on:
+      - minio
+    environment:
+      TFSTATE_ACCESS_KEY: ${TFSTATE_ACCESS_KEY}
+      TFSTATE_SECRET_KEY: ${TFSTATE_SECRET_KEY}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        until mc alias set state http://minio:9000 "$$TFSTATE_ACCESS_KEY" "$$TFSTATE_SECRET_KEY" >/dev/null 2>&1; do sleep 1; done
+        mc mb --ignore-existing state/tfstate
+        mc version enable state/tfstate
+        mc encrypt set sse-s3 state/tfstate
+        mc version info state/tfstate
+        mc encrypt info state/tfstate
+
+volumes:
+  tfstate-data:

@@ -1,0 +1,6 @@
+.terraform/
+*.tfstate*
+*.tfplan
+tfplan.json
+backend_override.tf
+state/.env

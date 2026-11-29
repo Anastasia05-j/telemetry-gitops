@@ -1,0 +1,162 @@
+# Путь коммита: тесты -> правила -> образ -> GHCR -> бамп тега в infra/.
+# Доступа к кластеру у конвейера нет: изменения применяет Argo CD (pull-модель).
+name: gitops-ci
+
+on:
+  push:
+    branches: [main]
+    paths: [app/**] # коммит бота меняет только infra/, поэтому цикла не возникает
+  workflow_dispatch:
+
+# Релизы выполняются по очереди: более ранний запуск не перезапишет поздний тег.
+concurrency:
+  group: gitops-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  APP: telemetry
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install dependencies
+        working-directory: app
+        run: npm ci --no-audit --no-fund
+      - name: Run tests
+        working-directory: app
+        run: npm test
+
+  policy:
+    uses: ./.github/workflows/policy.yml
+
+  build-push:
+    needs: [test, policy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push в GHCR
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compose image name
+        id: meta
+        # Имя образа в GHCR записывается только строчными буквами.
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${APP}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          push: true
+          # Тег неизменяем и равен SHA коммита; latest не публикуется.
+          tags: ${{ steps.meta.outputs.image }}:${{ github.sha }}
+          build-args: APP_VERSION=${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+
+  bump:
+    needs: build-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # коммит бампа тега
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set new image tag in infra/deployment.yaml
+        env:
+          IMAGE: ${{ needs.build-push.outputs.image }}
+        run: |
+          sed -i -E "s|(image: ${IMAGE}:)[^[:space:]]+|\1${GITHUB_SHA}|" infra/deployment.yaml
+          grep -F "image: ${IMAGE}:${GITHUB_SHA}" infra/deployment.yaml
+
+      - name: Check changed manifest
+        run: |
+          bash policy/install-conftest.sh
+          conftest test infra/ -p policy/manifests
+
+      - name: Commit and push as bot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add infra/deployment.yaml
+          if git diff --cached --quiet; then
+            echo "Тег уже установлен, коммит не требуется"
+            exit 0
+          fi
+          git commit -m "ci: deploy ${APP} ${GITHUB_SHA::7}"
+          for _ in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1
+
+  # Отдельный infra-репозиторий: конвейер не меняет его main напрямую, а открывает
+  # Pull Request. Слияние выполняет человек - это единственный ручной шаг.
+  promote-canary:
+    needs: [build-push, bump]
+    runs-on: ubuntu-latest
+    env:
+      INFRA_REPO: ${{ github.repository }}-infra
+      # GITHUB_TOKEN действует только в своём репозитории, поэтому нужен PAT.
+      GH_TOKEN: ${{ secrets.INFRA_REPO_TOKEN }}
+    steps:
+      - name: Check token
+        id: token
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::Секрет INFRA_REPO_TOKEN не задан, Pull Request не создаётся"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          repository: ${{ env.INFRA_REPO }}
+          token: ${{ secrets.INFRA_REPO_TOKEN }}
+          ref: main
+
+      - name: Open Pull Request with new tag
+        if: steps.token.outputs.present == 'true'
+        env:
+          IMAGE: ${{ needs.build-push.outputs.image }}
+        run: |
+          branch="release/${APP}-${GITHUB_SHA::7}"
+          git switch -c "$branch"
+          sed -i -E "s|(image: ${IMAGE}:)[^[:space:]]+|\1${GITHUB_SHA}|" canary/rollout.yaml
+          if git diff --quiet; then
+            echo "Тег уже установлен"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "release: ${APP} ${GITHUB_SHA::7}"
+          git push --force origin "$branch"
+          gh pr create --repo "$INFRA_REPO" --base main --head "$branch" \
+            --title "release: ${APP} ${GITHUB_SHA::7}" \
+            --body "Образ ${IMAGE}:${GITHUB_SHA}. Коммит кода: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}. После слияния Argo CD запускает canary: 10 % трафика, пауза 3 минуты, 100 %."

@@ -1,0 +1,24 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: telemetry
+  namespace: argocd
+  labels:
+    org.bstu.course: RSIOT
+    org.bstu.variant: "31"
+    org.bstu.student.id: "230267"
+    org.bstu.slug: 230267-v31
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Anastasia05-j/telemetry-gitops.git
+    targetRevision: main
+    path: infra
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: gitops31
+  # Namespace создаёт Terraform, поэтому CreateNamespace не включён.
+  syncPolicy:
+    automated:
+      prune: true      # удалять из кластера то, что удалено из git
+      selfHeal: true   # откатывать ручные изменения

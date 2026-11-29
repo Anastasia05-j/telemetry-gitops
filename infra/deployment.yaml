@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: telemetry
+  namespace: gitops31
+  labels:
+    app: telemetry
+    org.bstu.course: RSIOT
+    org.bstu.variant: "31"
+    org.bstu.student.id: "230267"
+    org.bstu.slug: 230267-v31
+spec:
+  replicas: 3
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 120
+  selector:
+    matchLabels:
+      app: telemetry
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: telemetry
+        org.bstu.course: RSIOT
+        org.bstu.variant: "31"
+        org.bstu.student.id: "230267"
+        org.bstu.slug: 230267-v31
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: telemetry
+          # Тег - SHA коммита; строку изменяет только конвейер (коммит бота).
+          image: ghcr.io/anastasia05-j/telemetry:0000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8111
+          env:
+            - name: PORT
+              value: "8111"
+            - name: STU_ID
+              value: "230267"
+            - name: STU_VARIANT
+              value: "31"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # ConfigMap создаётся Terraform (часть "стенд кодом").
+            - name: ALERT_THRESHOLD_C
+              valueFrom:
+                configMapKeyRef:
+                  name: telemetry-stand-params
+                  key: ALERT_THRESHOLD_C
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
+          resources:
+            requests:
+              cpu: 150m
+              memory: 128Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

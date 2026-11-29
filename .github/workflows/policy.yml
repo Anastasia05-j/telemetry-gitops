@@ -1,0 +1,68 @@
+# Policy as code: проверка манифестов и плана Terraform правилами conftest (OPA).
+name: policy
+
+on:
+  workflow_call: # вызывается из ci.yml перед сборкой образа
+  pull_request:
+    paths: [infra/**, terraform/**, policy/**]
+  push:
+    branches: [main, "check/**"]
+    paths: [infra/**, terraform/**, policy/**]
+
+permissions:
+  contents: read
+
+jobs:
+  conftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install conftest
+        run: bash policy/install-conftest.sh
+
+      - name: Unit tests of the rules
+        run: |
+          conftest verify -p policy/manifests
+          conftest verify -p policy/plan
+
+      - name: Check manifests
+        run: conftest test infra/ -p policy/manifests
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+
+      # У конвейера нет доступа ни к кластеру, ни к хранилищу state: план строится
+      # на пустом локальном state, адрес API в kubeconfig фиктивный.
+      - name: Build Terraform plan
+        working-directory: terraform
+        run: |
+          printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf
+          cat > "$RUNNER_TEMP/kubeconfig" <<'KUBE'
+          apiVersion: v1
+          kind: Config
+          clusters:
+            - name: ci
+              cluster:
+                server: https://127.0.0.1:6443
+          users:
+            - name: ci
+              user: {}
+          contexts:
+            - name: ci
+              context:
+                cluster: ci
+                user: ci
+          current-context: ci
+          KUBE
+          terraform fmt -check -recursive
+          terraform init -input=false
+          terraform validate
+          terraform plan -input=false -out=ci.tfplan \
+            -var "kubeconfig_path=$RUNNER_TEMP/kubeconfig" -var kube_context=ci
+          terraform show -json ci.tfplan > tfplan.json
+
+      - name: Check Terraform plan
+        run: conftest test terraform/tfplan.json -p policy/plan
